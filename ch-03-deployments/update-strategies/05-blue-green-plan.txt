@@ -1,13 +1,15 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: blue-green
+  name: bluegreen
+  labels:
+    istio-injection: enabled
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: web-blue
-  namespace: blue-green
+  namespace: bluegreen
 data:
   index.html: |
     <html><body><h1>Hello from BLUE</h1></body></html>
@@ -16,9 +18,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: web-blue
-  namespace: blue-green
+  namespace: bluegreen
 spec:
-  replicas: 2
+  replicas: 5
   selector:
     matchLabels:
       app: web
@@ -47,7 +49,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: web-green
-  namespace: blue-green
+  namespace: bluegreen
 data:
   index.html: |
     <html><body><h1>Hello from GREEN</h1></body></html>
@@ -57,9 +59,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: web-green
-  namespace: blue-green
+  namespace: bluegreen
 spec:
-  replicas: 2
+  replicas: 5
   selector:
     matchLabels:
       app: web
@@ -87,39 +89,76 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: web-bg
-  namespace: blue-green
+  name: web-blue
+  namespace: bluegreen
 spec:
   selector:
     app: web
-    color: blue # BLUE first
-      #    color: green # GREEN second
+    color: blue
   ports:
     - protocol: TCP
       port: 80
       targetPort: 80
 ---
-apiVersion: networking.k8s.io/v1
-kind: Ingress
+apiVersion: v1
+kind: Service
 metadata:
-  name: web-bg
-  namespace: blue-green
-  annotations:
-    nginx.ingress.kubernetes.io/rewrite-target: /
+  name: web-green
+  namespace: bluegreen
 spec:
-  ingressClassName: nginx
+  selector:
+    app: web
+    color: green
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 80
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: bluegreen-route
+  namespace: bluegreen
+spec:
+  parentRefs:
+  - name: shared-gateway
+    namespace: istio-ingress
+  hostnames:
+  - "bluegreen.com"
   rules:
-  - host: bluegreen.com
-    http:
-      paths:
-      - path: /
-        pathType: Prefix
-        backend:
-          service:
-            name: web-bg
-            port:
-              number: 80
+  # OPTIONAL: Preview rule to test Green before switching live traffic
+  - matches:
+    - headers:
+      - name: x-env
+        value: green
+    backendRefs:
+    - name: web-green
+      port: 80
 
+  # MAIN RULE: Live production traffic (Blue = 100%, Green = 0%)
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - name: web-blue
+      port: 80
+      weight: 100
+    - name: web-green
+      port: 80
+      weight: 0
 
-#curl --resolve bluegreen.com:80:192.168.10.0 http://bluegreen.com:80
-#while true; do curl --resolve bluegreen.com:80:192.168.10.0 http://bluegreen.com:80 ; done
+########
+# 1. Verify Green: Test requests with the preview header
+# (curl -H "x-env: green" http://bluegreen.com)
+# to confirm the green deployment is healthy.
+# 2. Cut Over to Green: Update the weights in the main rule
+# so app-blue has weight: 0 and app-green has weight: 100,
+# then run kubectl apply -f blue-green-route.yaml.
+# Traffic shifts instantly with zero downtime.
+# 3. Instant Rollback (if needed): If errors occur after switching,
+# revert app-blue back to weight: 100 and app-green to weight: 0.
+#######
+#
+#while true; do curl -H "Host: bluegreen.com" http://192.168.10.2 ; done

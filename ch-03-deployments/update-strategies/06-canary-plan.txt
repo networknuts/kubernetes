@@ -2,6 +2,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: canary
+  labels:
+    istio-injection: enabled
 ---
 
 apiVersion: v1
@@ -11,7 +13,7 @@ metadata:
   namespace: canary
 data:
   index.html: |
-    <html><body><h1>Hello from v1</h1></body></html>
+    <html><body><h1>Hello from MAIN</h1></body></html>
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -20,7 +22,7 @@ metadata:
   namespace: canary
 data:
   index.html: |
-    <html><body><h1>Hello from v2</h1></body></html>
+    <html><body><h1>Hello from C A N A R Y</h1></body></html>
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -32,12 +34,12 @@ spec:
   selector:
     matchLabels:
       app: web
-      version: v1
+      track: stable
   template:
     metadata:
       labels:
         app: web
-        version: v1
+        track: stable
     spec:
       containers:
         - name: nginx
@@ -53,20 +55,6 @@ spec:
           configMap:
             name: web-v1
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: web-v1
-  namespace: canary
-spec:
-  selector:
-    app: web
-    version: v1
-  ports:
-    - protocol: TCP
-      port: 80
-      targetPort: 80
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -77,12 +65,12 @@ spec:
   selector:
     matchLabels:
       app: web
-      version: v2
+      track: canary
   template:
     metadata:
       labels:
         app: web
-        version: v2
+        track: canary
     spec:
       containers:
         - name: nginx
@@ -100,60 +88,78 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: web-v2
+  name: web-stable
   namespace: canary
 spec:
   selector:
     app: web
-    version: v2
+    track: stable
   ports:
     - protocol: TCP
       port: 80
       targetPort: 80
 ---
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: web-stable
-  namespace: canary
-  annotations: { kubernetes.io/ingress.class: "nginx" }
-spec:
-  ingressClassName: nginx
-  rules:
-    - host: canary.com
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: web-v1
-                port:
-                  number: 80
-
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
+apiVersion: v1
+kind: Service
 metadata:
   name: web-canary
   namespace: canary
-  annotations:
-    kubernetes.io/ingress.class: "nginx"
-    nginx.ingress.kubernetes.io/canary: "true"
-    nginx.ingress.kubernetes.io/canary-weight: "10"
 spec:
-  ingressClassName: nginx
+  selector:
+    app: web
+    track: canary
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: canary-route
+  namespace: canary
+spec:
+  parentRefs:
+  - name: shared-gateway
+    namespace: istio-ingress
+  hostnames:
+  - "canary.com"
   rules:
-    - host: canary.com
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: web-v2
-                port:
-                  number: 80
+  # 1. Explicit opt-in rule for internal testers / beta users
+  - matches:
+    - headers:
+      - name: x-canary
+        value: "true"
+    backendRefs:
+    - name: app-canary
+      port: 8080
 
-#curl --resolve canary.com:80:192.168.10.0 http://canary.com:80
-#while true; do curl --resolve canary.com:80:192.168.10.0 http://canary.com:80 ; done
+  # 2. Weighted traffic split for general production traffic (90% / 10%)
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - name: web-stable
+      port: 80
+      weight: 10
+    - name: web-canary
+      port: 80
+      weight: 90
+
+
+#####################
+# 1. Initial Canary (90 / 10): Apply the manifest above and monitor latency,
+#    HTTP 5xx error rates, and logs for app-canary.
+#
+# 2. Expand Traffic (50 / 50): Update web-stable to weight: 50 and web-canary to weight: 50,
+#    then re-apply (kubectl apply -f canary-route.yaml).
+#
+# 3. Complete Promotion (0 / 100): Once verified, shift web-canary to weight: 100
+#    and web-stable to weight: 0
+#
+# 4. Rollback: If error rates spike at any stage, immediately set
+#    web-stable to weight: 100 and web-canary to weight: 0.
+
+#
+# while true; do curl -H "Host: canary.com" http://192.168.10.2 ; done

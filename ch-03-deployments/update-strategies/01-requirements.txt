@@ -1,29 +1,91 @@
-### REQUIREMENTS FOR THESE LABS
+==== We will use Istio service mesh, as its recommended in production
 
-#1. Running Kubernetes Cluster
+# 1. Add and update the official Istio Helm repository
+helm repo add istio https://istio-release.storage.googleapis.com/charts
+helm repo update
 
-#2. Install nginx ingress controller
+# 2. Install Istio CRDs (base chart)
+helm install istio-base istio/base -n istio-system --set defaultRevision=default --create-namespace
 
-kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/main/deploy/static/provider/cloud/deploy.yaml
+# 3. Install the Istio control plane (istiod)
+helm install istiod istio/istiod -n istio-system --wait
 
-#3. Install MetalLB for providing IP to load-balancer services
+# 4. (Optional) Install the Istio Ingress Gateway
+helm install istio-ingress istio/gateway -n istio-ingress --create-namespace --wait
 
-kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.14.3/config/manifests/metallb-native.yaml
+#5 - Install gateway crds
+kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
 
-#4. Create IP Pool
+#6 - Install MetalLB 
+helm repo add metallb https://metallb.github.io/metallb
+helm repo update
+helm install metallb metallb/metallb --namespace metallb-system --create-namespace --version 0.16.2 --wait
 
-vim ip-pool.yaml
+#7 - Create a IP Pool for MetalLB - vim ip-pool.yaml
 
 ##file start here
 apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
 metadata:
-  name: cheap
+  name: sample
   namespace: metallb-system
 spec:
   addresses:
   - 192.168.10.0/24
 ##file ends here
+===========
 
-kubectl apply -f ip-pool.yaml
-kubectl get svc -n ingress-nginx  #it should have external IP
+kubectl -n istio-ingress get all
+
+
+#8 - Create a shared gateway for all the domains in this lab
+
+vim shared-gateway.yaml
+
+===file start here
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shared-gateway
+  namespace: istio-ingress
+spec:
+  gatewayClassName: istio
+  listeners:
+  # HTTP Listener for base.com in default namespace
+  - name: base
+    protocol: HTTP
+    port: 80
+    hostname: "base.com"
+    allowedRoutes:
+      namespaces:
+        from: All  #can be from: All
+  # HTTPS Listener for specific domain with TLS
+  - name: bluegreen
+    protocol: HTTP
+    port: 80
+    hostname: "bluegreen.com"
+#    tls:
+#      mode: Terminate
+#      certificateRefs:
+#      - name: example-com-tls # Secret must be in 'istio-ingress' namespace
+    allowedRoutes:
+      namespaces:
+        from: All
+  # For Canary
+  - name: canary
+#    protocol: HTTPS
+    protocol: HTTP
+    port: 80
+    hostname: "canary.com"
+#    tls:
+#      mode: Terminate
+#      certificateRefs:
+#      - name: example-com-tls # Secret must be in 'istio-ingress' namespace
+    allowedRoutes:
+      namespaces:
+        from: All
+
+### file end here
+
+
+
