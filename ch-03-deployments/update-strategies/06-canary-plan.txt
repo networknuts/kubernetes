@@ -142,10 +142,10 @@ spec:
     backendRefs:
     - name: web-stable
       port: 80
-      weight: 10
+      weight: 90
     - name: web-canary
       port: 80
-      weight: 90
+      weight: 10
 
 
 #####################

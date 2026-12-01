@@ -36,7 +36,7 @@ sudo apt-get install helm
 #-- file end here
 
 
-Step - 2 Install Helm
+Step - 2 Install MetalLB
 
 ## Option - A ## 
 kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.16.2/config/manifests/metallb-native.yaml
@@ -65,12 +65,7 @@ helm install istio-ingress istio/gateway -n istio-ingress --create-namespace --w
 #5 - Install gateway crds
 kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
 
-#6 - Install MetalLB 
-helm repo add metallb https://metallb.github.io/metallb
-helm repo update
-helm install metallb metallb/metallb --namespace metallb-system --create-namespace --version 0.16.2 --wait
-
-#7 - Create a IP Pool for MetalLB - vim ip-pool.yaml
+#6 - Create a IP Pool for MetalLB - vim ip-pool.yaml
 
 ##file start here
 apiVersion: metallb.io/v1beta1
@@ -87,7 +82,7 @@ spec:
 kubectl -n istio-ingress get all
 
 
-#8 - Create a shared gateway for all the domains in this lab
+#7 - Create a shared gateway for all the domains in this lab
 
 vim shared-gateway.yaml
 
