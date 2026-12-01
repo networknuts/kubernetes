@@ -38,7 +38,13 @@ sudo apt-get install helm
 
 Step - 2 Install Helm
 
+## Option - A ## 
 kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.16.2/config/manifests/metallb-native.yaml
+
+## Option - B ##
+helm repo add metallb https://metallb.github.io/metallb
+helm install metallb metallb/metallb --namespace metallb-system --create-namespace --version 0.16.2
+
 
 
 ==== We will use Istio service mesh, as its recommended in production
