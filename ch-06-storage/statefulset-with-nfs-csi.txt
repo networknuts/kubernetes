@@ -1,0 +1,209 @@
+###########
+Install NFS CSI Driver
+###########
+
+helm repo add csi-driver-nfs https://kubernetes-csi.github.io/csi-driver-nfs
+helm search repo nfs
+
+helm -n kube-system install csi-nfs csi-driver-nfs/csi-driver-nfs
+
+kubectl get csidriver
+
+###########
+Create a Storage Class
+###########
+
+vim nfs-storage-class.yaml
+
+###
+
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: nfs-csi
+provisioner: nfs.csi.k8s.io
+parameters:
+  server: 10.0.0.200       # e.g., 192.168.1.50
+  share: /data          # e.g., /srv/nfs/kubedata
+  # Optional: subDir: ${pvc.metadata.namespace}-${pvc.metadata.name}-${pv.metadata.name}
+  subDir: "${pvc.metadata.namespace}/${pvc.metadata.name}-${pv.metadata.name}"
+reclaimPolicy: Retain           # Use 'Retain' to keep data after PVC deletion
+volumeBindingMode: Immediate
+allowVolumeExpansion: true
+mountOptions:
+  - nfsvers=4.1                 # Adjust to nfsvers=3 if your server doesn't support v4
+
+
+###
+
+
+
+############# 
+Create nginx statefulset application which will use nfs-csi storageclass
+#############
+
+vim nginx-ss.yaml
+
+#file start here
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx-headless
+  labels:
+    app: nginx
+spec:
+  ports:
+  - port: 80
+    name: web
+  # clusterIP: None makes this a Headless Service
+  clusterIP: None
+  selector:
+    app: nginx
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: web
+spec:
+  # Must match the metadata.name of the Headless Service above
+  serviceName: "nginx-headless"
+  replicas: 3
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.27-alpine
+        ports:
+        - containerPort: 80
+          name: web
+        volumeMounts:
+        - name: www
+          mountPath: /usr/share/nginx/html
+  # Automatically creates a unique PersistentVolumeClaim for each Pod
+  volumeClaimTemplates:
+  - metadata:
+      name: www
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      storageClassName: "nfs-csi"
+      resources:
+        requests:
+          storage: 1Gi
+
+
+### file end here
+
+kubectl apply -f nginx-ss.yaml
+
+#########
+Now check in storage / pods / pvc / pv
+#########
+
+##########
+Important to check order in which pods and pvc are created
+###########
+
+kubectl get pods,pvc -l app=nginx
+
+
+## Check sticky storage. Store unique data in each PVC
+
+Step #1
+for i in 0 1 2; do
+  kubectl exec web-$i -- sh -c "echo 'Hello from web-$i' > /usr/share/nginx/html/index.html"
+done
+
+Step #2 - Check contents served by pod - web-1
+
+kubectl exec web-1 -- cat /usr/share/nginx/html/index.html
+
+Step #3 - Now delete the pod
+kubectl delete pod web-1 #wait for the pod to be recreated
+
+Step #4 - Check the contents of the web-1 again. You will get the same contents
+          as it reattached to www-web-1
+
+
+###########
+PVC Retention Policies 
+###########
+By default, Kubernetes retains all PVCs when a StatefulSet is 
+deleted or scaled down to protect against accidental data loss. 
+You can automate PVC cleanup using the 
+persistentVolumeClaimRetentionPolicy field 
+
+.
+.
+replicas: 3
+  # Controls automatic PVC cleanup on scale-down or deletion
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete   # Options: Retain (default) | Delete
+    whenScaled: Retain    # Options: Retain (default) | Delete
+.
+.
+
+##########
+Expanding StatefulSet Volumes
+##########
+Kubernetes prevents you from directly editing volumeClaimTemplates 
+on an existing StatefulSet. 
+To resize volumes without losing data or downtime, follow these steps:
+
+Step #1 - Check if volume expansion is allowed
+kubectl get sc nfs-csi -o jsonpath='{.allowVolumeExpansion}'
+
+(if it says "false" - patch the storageclass)
+kubectl patch sc nfs-csi -p '{"allowVolumeExpansion": true}'
+
+Step #2 - Patch the existing PVC's
+
+- Check existing size of PVC's
+
+kubectl get pvc
+
+- Patch now
+
+for i in 0 1 2; do
+  kubectl patch pvc www-web-$i -p '{"spec":{"resources":{"requests":{"storage":"2Gi"}}}}'
+done
+
+- Check again
+
+kubectl get pvc
+
+Step #3 - Delete StatefulSet controller without deleting its 
+          running Pods so your workload stays online
+
+kubectl get statefulsets.apps
+kubectl delete statefulset web --cascade=orphan
+kubectl get statefulsets.apps
+kubectl get pods
+
+Step 4 - Recreate the StatefulSet with the New Size
+         Update storage: 2Gi in your yaml file and re-apply it
+
+The newly recreated StatefulSet controller will automatically 
+adopt the existing running Pods and their expanded 2Gi PVCs
+
+kubectl describe statefulset web
+kubectl logs -n kube-system -l app=csi-nfs-controller -c csi-resizer
+
+
+
+##########
+Cleanup
+##########
+
+Deleting a StatefulSet does not automatically delete its PVCs 
+(to prevent accidental data loss). Clean up both explicitly:
+
+kubectl delete -f web-statefulset.yaml
+kubectl delete pvc -l app=nginx
+
