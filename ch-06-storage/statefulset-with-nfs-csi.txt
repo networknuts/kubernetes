@@ -69,6 +69,9 @@ spec:
   # Must match the metadata.name of the Headless Service above
   serviceName: "nginx-headless"
   replicas: 3
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete   # Deletes PVCs when the StatefulSet is deleted
+    whenScaled: Delete    # Deletes PVCs when replicas are scaled down (not recommended)
   selector:
     matchLabels:
       app: nginx
@@ -136,6 +139,7 @@ PVC Retention Policies
 ###########
 By default, Kubernetes retains all PVCs when a StatefulSet is 
 deleted or scaled down to protect against accidental data loss. 
+
 You can automate PVC cleanup using the 
 persistentVolumeClaimRetentionPolicy field 
 
@@ -206,4 +210,6 @@ Deleting a StatefulSet does not automatically delete its PVCs
 
 kubectl delete -f web-statefulset.yaml
 kubectl delete pvc -l app=nginx
+kubectl delete pv pv1 pv2 ...
+
 
